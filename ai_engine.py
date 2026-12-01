@@ -231,6 +231,7 @@ class AirbnbAIEngine:
     async def translate_host_reply(
         self, host_reply: str, target_lang: str, original_question: str
     ) -> str:
+        """번역에 실패하면 예외를 발생시킵니다. 원문이 게스트에게 그대로 가지 않도록 하기 위해서입니다."""
         lang = (target_lang or "ko").strip().lower()
         if lang.startswith("ko"):
             return host_reply
@@ -253,6 +254,6 @@ class AirbnbAIEngine:
                     self._cooldown_until[model_name] = time.monotonic() + MODEL_COOLDOWN_SECONDS
                     await asyncio.sleep(0.5)
                     continue
-                logger.warning("호스트 답장 번역 실패, 원문 그대로 전송: %s", exc)
-                return host_reply
-        return host_reply
+                logger.warning("호스트 답장 번역 실패: %s", exc)
+                raise
+        raise RuntimeError("번역에 사용할 모델이 없습니다.")

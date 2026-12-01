@@ -4,6 +4,8 @@ import hmac
 import logging
 import os
 import sys
+import time
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,7 +99,10 @@ class PendingInquiry:
     resolved: bool = False
 
 
-_inquiry_seq = 0
+# 재시작 후 이전 알림의 문의 번호가 새 문의와 겹치지 않도록 현재 시각에서 시작합니다.
+_inquiry_seq = int(time.time()) % 100_000
+MAX_SEEN_MESSAGES = 1000
+_seen_messages: OrderedDict[tuple[str, str], None] = OrderedDict()
 _inquiries: dict[int, PendingInquiry] = {}
 _alert_msg_to_inquiry: dict[int, int] = {}
 _active_reply_target: dict[str, int] = {}  # chat_id(str) -> inquiry_id
@@ -109,6 +114,19 @@ def _next_inquiry_id() -> int:
     global _inquiry_seq
     _inquiry_seq += 1
     return _inquiry_seq
+
+
+def is_duplicate_message(incoming: IncomingAirbnbMessage) -> bool:
+    """같은 웹훅이 다시 오면 True. 메시지 ID가 없으면 중복 여부를 판단하지 않습니다."""
+    if not incoming.message_id:
+        return False
+    key = (incoming.conversation_id, incoming.message_id)
+    if key in _seen_messages:
+        return True
+    _seen_messages[key] = None
+    while len(_seen_messages) > MAX_SEEN_MESSAGES:
+        _seen_messages.popitem(last=False)
+    return False
 
 
 async def send_host_alert_for_airbnb(
@@ -201,17 +219,20 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
         )
     except Exception as exc:
         logger.error("에어비앤비 메시지 AI 처리 실패: %s", exc)
-        await pms_messenger.send_reply(
+        sent_ok = await pms_messenger.send_reply(
             incoming,
             FALLBACK_REPLY,
             role="ai",
             meta="오류 자동 안내",
         )
+        reason = f"AI 응답 오류 ({type(exc).__name__})"
+        if not sent_ok:
+            reason += " / 기본 안내도 전송 실패 - 에어비앤비에서 직접 확인 필요"
         if incoming.source == "demo":
             demo_store.add_event(incoming.conversation_id, f"AI 응답 실패({type(exc).__name__}) → 기본 안내 발송 및 호스트 알림")
         await send_host_alert_for_airbnb(
             incoming,
-            reason=f"AI 응답 오류 ({type(exc).__name__})",
+            reason=reason,
             guest_language="ko",
             is_error=True,
         )
@@ -232,17 +253,20 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
             f"Gemini 판단 완료 ({used_model}, {elapsed:.2f}초): needs_host={decision.needs_host} / {decision.reason}"
         )
 
-    await pms_messenger.send_reply(
+    sent_ok = await pms_messenger.send_reply(
         incoming,
         decision.reply_text,
         role="ai",
         meta=f"{used_model} · {elapsed:.1f}초",
     )
 
-    if decision.needs_host:
+    if decision.needs_host or not sent_ok:
+        reason = decision.reason
+        if not sent_ok:
+            reason += " / AI 답변 전송 실패 - 에어비앤비에서 직접 확인 필요"
         await send_host_alert_for_airbnb(
             incoming,
-            reason=decision.reason,
+            reason=reason,
             guest_language=decision.guest_language,
         )
     elif incoming.source == "demo":
@@ -264,11 +288,22 @@ async def deliver_host_reply(
     final_text = host_text
     translated = False
     if not inquiry.guest_language.lower().startswith("ko"):
-        final_text = await ai_engine.translate_host_reply(
-            host_reply=host_text,
-            target_lang=inquiry.guest_language,
-            original_question=inquiry.incoming.body,
-        )
+        try:
+            final_text = await ai_engine.translate_host_reply(
+                host_reply=host_text,
+                target_lang=inquiry.guest_language,
+                original_question=inquiry.incoming.body,
+            )
+        except Exception as exc:
+            logger.error("호스트 답장 번역 실패 (#%d): %s", inquiry.inquiry_id, exc)
+            if inquiry.incoming.source == "demo":
+                demo_store.add_event(inquiry.incoming.conversation_id, "호스트 답장 번역 실패 → 전송하지 않음")
+            if update.message:
+                await update.message.reply_text(
+                    f"⚠️ #{inquiry.inquiry_id} 번역에 실패해서 게스트에게 전송하지 않았습니다.\n"
+                    "잠시 후 알림의 [답장하기] 버튼을 눌러 다시 보내 주세요."
+                )
+            return
         translated = final_text.strip() != host_text.strip()
 
     meta = f"자동 번역({inquiry.guest_language})" if translated else "텔레그램 회신"
@@ -278,6 +313,17 @@ async def deliver_host_reply(
         role="host",
         meta=meta,
     )
+    if not ok:
+        # 실패한 문의는 해결 처리하지 않아 다시 답장할 수 있습니다.
+        if update.message:
+            cause = (
+                "Hospitable 전송 요청이 실패했습니다. 중복 발송을 막기 위해 에어비앤비 채팅창을 먼저 확인한 뒤, "
+                "전송되지 않았다면 알림의 [답장하기] 버튼으로 다시 보내 주세요."
+                if pms_messenger.live_enabled
+                else "HOSPITABLE_API_TOKEN이 설정되지 않았습니다. 에어비앤비에서 직접 답장해 주세요."
+            )
+            await update.message.reply_text(f"⚠️ #{inquiry.inquiry_id} 전송 실패: {cause}")
+        return
     inquiry.resolved = True
 
     if inquiry.incoming.source == "demo":
@@ -290,12 +336,6 @@ async def deliver_host_reply(
             demo_store.add_event(inquiry.incoming.conversation_id, "호스트 텔레그램 답장 수신 → 에어비앤비 채팅창 전송 완료")
 
     if update.message:
-        if not ok:
-            await update.message.reply_text(
-                f"⚠️ #{inquiry.inquiry_id} 답장을 생성했지만 실제 PMS API 토큰이 설정되지 않아 전송되지 않았습니다."
-            )
-            return
-
         confirm = (
             f"✅ #{inquiry.inquiry_id} 게스트({inquiry.incoming.guest_name})에게 "
             f"에어비앤비 답장을 전송했습니다!"
@@ -371,7 +411,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     action, inquiry_id = parts[0], int(parts[1])
     inquiry = _inquiries.get(inquiry_id)
-    if not inquiry:
+    # 버튼이 달린 알림이 이 문의의 알림이 맞는지도 확인합니다 (재시작 전의 오래된 버튼 차단).
+    if not inquiry or inquiry.alert_message_id != query.message.message_id:
         await query.message.reply_text(f"문의 #{inquiry_id}는 이미 만료되었거나 찾을 수 없습니다.")
         return
 
@@ -413,6 +454,12 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
         if inquiry_id and inquiry_id in _inquiries:
             _active_reply_target.pop(chat_key, None)
             await deliver_host_reply(_inquiries[inquiry_id], user_text, update)
+            return
+        # 재시작 등으로 사라진 문의의 알림에 답장하면, 게스트 질문으로 처리하지 않고 알려 줍니다.
+        if (update.message.reply_to_message.text or "").startswith("[에어비앤비"):
+            await update.message.reply_text(
+                "⚠️ 이 문의 정보가 서버에 남아 있지 않아 전송하지 못했습니다. 에어비앤비에서 직접 답장해 주세요."
+            )
             return
 
     # 2) 호스트가 [✏️ 이 질문에 답장하기] 버튼을 누른 직후 입력한 경우
@@ -525,13 +572,17 @@ async def route_hospitable_webhook(request: Request) -> JSONResponse:
     if not incoming:
         return JSONResponse({"ok": True, "ignored": True})
 
+    if incoming.source != "demo" and not is_valid_webhook_request(request):
+        logger.warning("인증되지 않은 실제 웹훅 요청 차단")
+        return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
+
+    if is_duplicate_message(incoming):
+        logger.info("중복 웹훅 무시 (message_id=%s)", incoming.message_id)
+        return JSONResponse({"ok": True, "ignored": True, "duplicate": True})
+
     if incoming.source == "demo":
         result = await process_airbnb_message(incoming)
         return JSONResponse(result)
-
-    if not is_valid_webhook_request(request):
-        logger.warning("인증되지 않은 실제 웹훅 요청 차단")
-        return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
 
     # 실제 Hospitable 웹훅은 타임아웃 방지를 위해 즉시 200 OK를 반환하고 비동기 처리
     asyncio.create_task(process_airbnb_message(incoming))
@@ -589,12 +640,12 @@ async def lifespan(app: Starlette):
         await ptb_app.bot.set_webhook(
             url=webhook_url,
             secret_token=TELEGRAM_WEBHOOK_SECRET,
-            drop_pending_updates=True,
+            drop_pending_updates=False,  # 서버가 꺼진 동안 쌓인 답장을 버리지 않습니다.
         )
         logger.info("텔레그램 웹훅 등록 완료: %s (@%s)", webhook_url, me.username)
     else:
-        await ptb_app.bot.delete_webhook(drop_pending_updates=True)
-        await ptb_app.updater.start_polling(drop_pending_updates=True)
+        await ptb_app.bot.delete_webhook(drop_pending_updates=False)
+        await ptb_app.updater.start_polling(drop_pending_updates=False)
         logger.info("텔레그램 폴링 시작 완료 (@%s)", me.username)
 
     model_list = " -> ".join(name for name, _ in MODEL_PROFILES)
