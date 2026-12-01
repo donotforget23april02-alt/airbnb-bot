@@ -17,3 +17,5 @@ services:
         sync: false
       - key: HOSPITABLE_API_TOKEN
         sync: false
+      - key: HOSPITABLE_WEBHOOK_SECRET
+        sync: false

@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import logging
 import os
 import sys
@@ -31,6 +32,7 @@ from pms import (
     DemoInboxStore,
     HospitableMessenger,
     IncomingAirbnbMessage,
+    demo_conversation_id,
     parse_hospitable_webhook,
 )
 
@@ -72,6 +74,7 @@ HOSPITABLE_API_TOKEN = (os.getenv("HOSPITABLE_API_TOKEN") or "").strip() or None
 WEBHOOK_BASE_URL = (
     os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or ""
 ).strip().rstrip("/")
+HOSPITABLE_WEBHOOK_SECRET = (os.getenv("HOSPITABLE_WEBHOOK_SECRET") or "").strip() or None
 PORT = int(os.getenv("PORT", "8000"))
 
 TELEGRAM_WEBHOOK_SECRET = (
@@ -165,11 +168,11 @@ async def send_host_alert_for_airbnb(
         _alert_msg_to_inquiry[sent.message_id] = inquiry_id
         logger.info("호스트 텔레그램 알림 전송 완료 (#%d)", inquiry_id)
         if incoming.source == "demo":
-            demo_store.add_event(f"호스트 텔레그램 알림 발송 완료 (문의 #{inquiry_id})")
+            demo_store.add_event(incoming.conversation_id, f"호스트 텔레그램 알림 발송 완료 (문의 #{inquiry_id})")
     except Exception as exc:
         logger.error("호스트 텔레그램 알림 전송 실패: %s", exc)
         if incoming.source == "demo":
-            demo_store.add_event(f"호스트 텔레그램 알림 실패: {exc}")
+            demo_store.add_event(incoming.conversation_id, f"호스트 텔레그램 알림 실패: {exc}")
 
     return inquiry
 
@@ -184,8 +187,9 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
         incoming.body,
     )
     if incoming.source == "demo":
-        demo_store.add_message("guest", incoming.body, meta=incoming.guest_name)
+        demo_store.add_message(incoming.conversation_id, "guest", incoming.body, meta=incoming.guest_name)
         demo_store.add_event(
+            incoming.conversation_id,
             f"Hospitable 웹훅 수신: {incoming.guest_name} → \"{incoming.body}\""
         )
 
@@ -204,7 +208,7 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
             meta="오류 자동 안내",
         )
         if incoming.source == "demo":
-            demo_store.add_event(f"AI 응답 실패({type(exc).__name__}) → 기본 안내 발송 및 호스트 알림")
+            demo_store.add_event(incoming.conversation_id, f"AI 응답 실패({type(exc).__name__}) → 기본 안내 발송 및 호스트 알림")
         await send_host_alert_for_airbnb(
             incoming,
             reason=f"AI 응답 오류 ({type(exc).__name__})",
@@ -224,6 +228,7 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
 
     if incoming.source == "demo":
         demo_store.add_event(
+            incoming.conversation_id,
             f"Gemini 판단 완료 ({used_model}, {elapsed:.2f}초): needs_host={decision.needs_host} / {decision.reason}"
         )
 
@@ -241,7 +246,7 @@ async def process_airbnb_message(incoming: IncomingAirbnbMessage) -> dict:
             guest_language=decision.guest_language,
         )
     elif incoming.source == "demo":
-        demo_store.add_event("에어비앤비 채팅창에 AI 즉시 답변 전송 완료")
+        demo_store.add_event(incoming.conversation_id, "에어비앤비 채팅창에 AI 즉시 답변 전송 완료")
 
     return {
         "ok": True,
@@ -278,10 +283,11 @@ async def deliver_host_reply(
     if inquiry.incoming.source == "demo":
         if translated:
             demo_store.add_event(
+                inquiry.incoming.conversation_id,
                 f"호스트 텔레그램 답장 수신 → {inquiry.guest_language} 자동 번역 후 에어비앤비 채팅창 전송 완료"
             )
         else:
-            demo_store.add_event("호스트 텔레그램 답장 수신 → 에어비앤비 채팅창 전송 완료")
+            demo_store.add_event(inquiry.incoming.conversation_id, "호스트 텔레그램 답장 수신 → 에어비앤비 채팅창 전송 완료")
 
     if update.message:
         if not ok:
@@ -300,6 +306,11 @@ async def deliver_host_reply(
 
 
 # --- Telegram Handlers ---
+
+
+def is_host_chat(chat_id: int | str | None) -> bool:
+    """호스트 전용 기능은 HOST_CHAT_ID 채팅에서만 허용합니다. 설정이 없으면 모두 거부합니다."""
+    return bool(HOST_CHAT_ID) and str(chat_id) == HOST_CHAT_ID
 
 
 async def handle_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -324,7 +335,11 @@ async def handle_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def handle_reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.message:
+    if not update.message or not update.effective_chat:
+        return
+    if not is_host_chat(update.effective_chat.id):
+        logger.warning("호스트가 아닌 채팅의 /reply 시도 차단 (chat_id=%s)", update.effective_chat.id)
+        await update.message.reply_text("호스트만 사용할 수 있는 명령입니다.")
         return
     args = context.args or []
     if len(args) < 2 or not args[0].isdigit():
@@ -343,6 +358,11 @@ async def handle_reply_command(update: Update, context: ContextTypes.DEFAULT_TYP
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query or not query.data:
+        return
+    chat_id = query.message.chat.id if query.message else None
+    if not is_host_chat(chat_id):
+        logger.warning("호스트가 아닌 채팅의 버튼 조작 차단 (chat_id=%s)", chat_id)
+        await query.answer("호스트만 사용할 수 있습니다.", show_alert=True)
         return
     await query.answer()
 
@@ -386,7 +406,8 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
     chat_key = str(update.effective_chat.id) if update.effective_chat else ""
 
     # 1) 호스트가 알림 메시지에 직접 '답장(Reply)'한 경우
-    if update.message.reply_to_message:
+    is_host = is_host_chat(chat_key)
+    if is_host and update.message.reply_to_message:
         replied_id = update.message.reply_to_message.message_id
         inquiry_id = _alert_msg_to_inquiry.get(replied_id)
         if inquiry_id and inquiry_id in _inquiries:
@@ -395,7 +416,7 @@ async def handle_telegram_message(update: Update, context: ContextTypes.DEFAULT_
             return
 
     # 2) 호스트가 [✏️ 이 질문에 답장하기] 버튼을 누른 직후 입력한 경우
-    if chat_key in _active_reply_target:
+    if is_host and chat_key in _active_reply_target:
         inquiry_id = _active_reply_target.pop(chat_key)
         inquiry = _inquiries.get(inquiry_id)
         if inquiry:
@@ -477,12 +498,21 @@ async def route_health(request: Request) -> JSONResponse:
 
 
 async def route_demo_messages(request: Request) -> JSONResponse:
-    return JSONResponse(demo_store.snapshot())
+    conversation_id = demo_conversation_id(request.query_params.get("conversation"))
+    return JSONResponse(demo_store.snapshot(conversation_id))
 
 
 async def route_demo_reset(request: Request) -> JSONResponse:
-    demo_store.reset()
+    demo_store.reset(demo_conversation_id(request.query_params.get("conversation")))
     return JSONResponse({"ok": True})
+
+
+def is_valid_webhook_request(request: Request) -> bool:
+    """실제 Hospitable 웹훅은 비밀값(?token= 또는 X-Webhook-Secret 헤더)이 일치해야 합니다."""
+    if not HOSPITABLE_WEBHOOK_SECRET:
+        return False
+    given = request.headers.get("X-Webhook-Secret") or request.query_params.get("token") or ""
+    return hmac.compare_digest(given.encode(), HOSPITABLE_WEBHOOK_SECRET.encode())
 
 
 async def route_hospitable_webhook(request: Request) -> JSONResponse:
@@ -498,6 +528,10 @@ async def route_hospitable_webhook(request: Request) -> JSONResponse:
     if incoming.source == "demo":
         result = await process_airbnb_message(incoming)
         return JSONResponse(result)
+
+    if not is_valid_webhook_request(request):
+        logger.warning("인증되지 않은 실제 웹훅 요청 차단")
+        return JSONResponse({"ok": False, "error": "Unauthorized"}, status_code=401)
 
     # 실제 Hospitable 웹훅은 타임아웃 방지를 위해 즉시 200 OK를 반환하고 비동기 처리
     asyncio.create_task(process_airbnb_message(incoming))
@@ -527,6 +561,10 @@ async def lifespan(app: Starlette):
         raise FileNotFoundError(f"데모 숙소 정보 파일을 찾을 수 없습니다: {LISTING_DEMO_PATH}")
     if not LISTING_INFO_PATH.exists():
         logger.warning("실제 숙소 정보(listing_info.md)가 없습니다. 실제 에어비앤비 메시지는 호스트 확인으로 넘어갑니다.")
+    if not HOST_CHAT_ID:
+        logger.warning("HOST_CHAT_ID가 없어 텔레그램 호스트 답장 기능이 모두 차단됩니다.")
+    if not HOSPITABLE_WEBHOOK_SECRET:
+        logger.warning("HOSPITABLE_WEBHOOK_SECRET이 없어 실제 Hospitable 웹훅은 모두 거부됩니다.")
     if USE_REAL_LISTING_FOR_DEMO:
         logger.warning("⚠️ USE_REAL_LISTING_FOR_DEMO 켜짐: 데모/텔레그램에서 실제 숙소 정보가 노출됩니다. 공개 배포 금지!")
 

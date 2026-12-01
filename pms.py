@@ -1,4 +1,6 @@
 import logging
+import re
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -30,49 +32,83 @@ class ChatBubble:
     meta: str = ""
 
 
+DEFAULT_DEMO_CONVERSATION = "DEMO-CONV-101"
+MAX_DEMO_SESSIONS = 200
+
+
+def demo_conversation_id(value: Any) -> str:
+    """데모 대화 ID 형식을 검사합니다. 형식이 틀리면 기본 대화를 사용합니다."""
+    text = str(value or "")
+    if re.fullmatch(r"DEMO-CONV-[A-Za-z0-9-]{1,64}", text):
+        return text
+    return DEFAULT_DEMO_CONVERSATION
+
+
+@dataclass
+class DemoSession:
+    seq: int = 0
+    messages: list[ChatBubble] = field(default_factory=list)
+    events: list[str] = field(default_factory=list)
+
+
 class DemoInboxStore:
-    """실제 호스트 계정이 없을 때도 Hospitable 웹훅 흐름을 100% 동일하게 시연하기 위한 인메모리 저장소."""
+    """실제 호스트 계정이 없을 때도 Hospitable 웹훅 흐름을 100% 동일하게 시연하기 위한 인메모리 저장소.
+
+    방문자끼리 대화가 섞이지 않도록 대화 ID별로 따로 보관합니다.
+    """
 
     def __init__(self) -> None:
-        self._seq = 0
-        self.messages: list[ChatBubble] = []
-        self.events: list[str] = []
-        self.reset()
+        self._sessions: OrderedDict[str, DemoSession] = OrderedDict()
 
     def _now(self) -> str:
         return datetime.now().strftime("%H:%M:%S")
 
-    def reset(self) -> None:
-        self._seq = 0
-        self.messages = []
-        self.events = []
+    def _session(self, conversation_id: str) -> DemoSession:
+        session = self._sessions.get(conversation_id)
+        if session is None:
+            session = self.reset(conversation_id)
+        else:
+            self._sessions.move_to_end(conversation_id)
+        return session
+
+    def reset(self, conversation_id: str) -> DemoSession:
+        session = DemoSession()
+        self._sessions[conversation_id] = session
+        self._sessions.move_to_end(conversation_id)
+        while len(self._sessions) > MAX_DEMO_SESSIONS:
+            self._sessions.popitem(last=False)
         self.add_message(
+            conversation_id,
             "system",
             "에어비앤비 게스트 채팅 시뮬레이터가 연결되었습니다. 아래에서 질문을 입력하면 실제 Hospitable 웹훅과 동일한 경로로 AI 챗봇이 응답합니다.",
             meta="DEMO-101 · 스테이 OO",
         )
-        self.add_event("시뮬레이터 준비 완료 (Hospitable API v2 호환 모드)")
+        self.add_event(conversation_id, "시뮬레이터 준비 완료 (Hospitable API v2 호환 모드)")
+        return session
 
-    def add_message(self, role: str, text: str, meta: str = "") -> ChatBubble:
-        self._seq += 1
+    def add_message(self, conversation_id: str, role: str, text: str, meta: str = "") -> ChatBubble:
+        session = self._session(conversation_id)
+        session.seq += 1
         bubble = ChatBubble(
-            id=self._seq,
+            id=session.seq,
             role=role,
             text=text,
             timestamp=self._now(),
             meta=meta,
         )
-        self.messages.append(bubble)
-        if len(self.messages) > 100:
-            self.messages = self.messages[-100:]
+        session.messages.append(bubble)
+        if len(session.messages) > 100:
+            session.messages = session.messages[-100:]
         return bubble
 
-    def add_event(self, text: str) -> None:
-        self.events.append(f"[{self._now()}] {text}")
-        if len(self.events) > 40:
-            self.events = self.events[-40:]
+    def add_event(self, conversation_id: str, text: str) -> None:
+        session = self._session(conversation_id)
+        session.events.append(f"[{self._now()}] {text}")
+        if len(session.events) > 40:
+            session.events = session.events[-40:]
 
-    def snapshot(self) -> dict[str, Any]:
+    def snapshot(self, conversation_id: str) -> dict[str, Any]:
+        session = self._session(conversation_id)
         return {
             "messages": [
                 {
@@ -82,9 +118,9 @@ class DemoInboxStore:
                     "timestamp": m.timestamp,
                     "meta": m.meta,
                 }
-                for m in self.messages
+                for m in session.messages
             ],
-            "events": self.events[-15:],
+            "events": session.events[-15:],
         }
 
 
@@ -125,6 +161,9 @@ def parse_hospitable_webhook(payload: dict[str, Any]) -> IncomingAirbnbMessage |
         or "에어비앤비 게스트"
     )
     message_id = str(data.get("uuid") or payload.get("id") or "")
+
+    if is_demo:
+        conversation_id = demo_conversation_id(data.get("conversation_uuid"))
 
     if is_demo:
         # 데모 예약은 오늘 체크인한 것으로 간주 (한국 시간)
@@ -173,7 +212,7 @@ class HospitableMessenger:
         meta: str = "",
     ) -> bool:
         if incoming.source == "demo":
-            self.demo_store.add_message(role, text, meta=meta)
+            self.demo_store.add_message(incoming.conversation_id, role, text, meta=meta)
             return True
 
         if not self.api_token:

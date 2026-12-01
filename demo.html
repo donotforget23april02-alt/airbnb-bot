@@ -309,8 +309,8 @@
         <span class="quick-label">빠른 테스트:</span>
         <button class="chip" onclick="sendQuick('와이파이 비번 뭐예요?', '김민수')">와이파이 비번 (AI 즉답)</button>
         <button class="chip" onclick="sendQuick('오전 11시 얼리 체크인 가능한가요?', '김민수')">얼리 체크인 (호스트 알림)</button>
-        <button class="chip" onclick="sendQuick('Is parking free for an SUV?', 'Alex')">영어 주차 질문 (AI 즉답)</button>
-        <button class="chip" onclick="sendQuick('Can I check out late at 2 PM?', 'Alex')">영어 레이트체크아웃 (자동번역 테스트)</button>
+        <button class="chip" onclick="sendQuick('Can I watch Netflix on the TV?', 'Alex')">영어 넷플릭스 질문 (AI 즉답)</button>
+        <button class="chip" onclick="sendQuick('Can I leave my luggage there after check-out?', 'Alex')">영어 짐 보관 (자동번역 테스트)</button>
       </div>
 
       <div class="chat-list" id="chatList"></div>
@@ -345,8 +345,19 @@
   </main>
 
   <script>
-    let lastCount = -1;
-    let lastEventCount = -1;
+    // 개수가 아니라 내용으로 비교해야 서버가 목록 길이를 제한해도 화면이 갱신됩니다.
+    let lastMessagesKey = null;
+    let lastEventsKey = null;
+
+    // 방문자(탭)마다 별도의 데모 대화를 사용합니다.
+    let sessionId = sessionStorage.getItem("demoSessionId");
+    if (!sessionId) {
+      sessionId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        b => b.toString(16).padStart(2, "0")).join("");
+      sessionStorage.setItem("demoSessionId", sessionId);
+    }
+    const conversationId = "DEMO-CONV-" + sessionId;
+    const conversationQuery = "?conversation=" + encodeURIComponent(conversationId);
 
     function escapeHtml(str) {
       return String(str)
@@ -364,7 +375,8 @@
 
     function render(data) {
       const msgs = data.messages || [];
-      if (msgs.length !== lastCount) {
+      const messagesKey = JSON.stringify(msgs);
+      if (messagesKey !== lastMessagesKey) {
         const list = document.getElementById("chatList");
         list.innerHTML = msgs.map(m => `
           <div class="msg-row ${m.role}">
@@ -376,21 +388,22 @@
           </div>
         `).join("");
         list.scrollTop = list.scrollHeight;
-        lastCount = msgs.length;
+        lastMessagesKey = messagesKey;
       }
 
       const events = data.events || [];
-      if (events.length !== lastEventCount) {
+      const eventsKey = JSON.stringify(events);
+      if (eventsKey !== lastEventsKey) {
         const logBody = document.getElementById("logBody");
         logBody.innerHTML = events.map(e => `<div class="log-item">${escapeHtml(e)}</div>`).join("");
         logBody.scrollTop = logBody.scrollHeight;
-        lastEventCount = events.length;
+        lastEventsKey = eventsKey;
       }
     }
 
     async function fetchMessages() {
       try {
-        const res = await fetch("/api/demo/messages");
+        const res = await fetch("/api/demo/messages" + conversationQuery);
         if (res.ok) render(await res.json());
       } catch (_) {}
     }
@@ -410,7 +423,7 @@
             data: {
               uuid: "demo-" + Date.now(),
               reservation_id: "DEMO-101",
-              conversation_uuid: "DEMO-CONV-101",
+              conversation_uuid: conversationId,
               sender_type: "guest",
               sender_name: guestName,
               body: text
@@ -440,9 +453,9 @@
     }
 
     async function resetDemo() {
-      await fetch("/api/demo/reset", { method: "POST" });
-      lastCount = -1;
-      lastEventCount = -1;
+      await fetch("/api/demo/reset" + conversationQuery, { method: "POST" });
+      lastMessagesKey = null;
+      lastEventsKey = null;
       await fetchMessages();
     }
 
