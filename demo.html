@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>에어비앤비 AI 챗봇 프로토타입 · 스테이 OO</title>
+  <style>
+    :root {
+      --brand: #ff385c;
+      --brand-dark: #e00b41;
+      --bg: #f7f7f7;
+      --card: #ffffff;
+      --text: #222222;
+      --muted: #717171;
+      --border: #ebebeb;
+      --guest-bg: #222222;
+      --ai-bg: #f3f4f6;
+      --host-bg: #fff1f2;
+      --host-border: #fecdd3;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 17px;
+    }
+    .brand-dot {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--brand);
+      box-shadow: 0 0 0 4px rgba(255, 56, 92, 0.16);
+    }
+    .badges {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .badge {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: #ecfdf5;
+      color: #047857;
+      border: 1px solid #a7f3d0;
+    }
+    .badge.secondary {
+      background: #f3f4f6;
+      color: #374151;
+      border-color: #e5e7eb;
+    }
+    main {
+      flex: 1;
+      width: 100%;
+      max-width: 1120px;
+      margin: 18px auto;
+      padding: 0 16px 24px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.9fr);
+      gap: 18px;
+      align-items: stretch;
+    }
+    @media (max-width: 860px) {
+      main { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.04);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      min-height: 620px;
+      max-height: 80vh;
+    }
+    .panel-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .panel-title {
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .panel-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .btn-ghost {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { background: #f3f4f6; }
+    .quick-bar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: #fafafa;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .quick-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-right: 4px;
+    }
+    .chip {
+      border: 1px solid #dddddd;
+      background: #fff;
+      color: var(--text);
+      font-size: 12px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .chip:hover {
+      border-color: var(--brand);
+      color: var(--brand);
+      background: #fff5f6;
+    }
+    .chat-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 82%;
+    }
+    .msg-row.guest { align-self: flex-end; align-items: flex-end; }
+    .msg-row.ai, .msg-row.host { align-self: flex-start; align-items: flex-start; }
+    .msg-row.system { align-self: center; align-items: center; max-width: 92%; }
+    .msg-meta {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 4px;
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .bubble {
+      padding: 11px 14px;
+      border-radius: 16px;
+      line-height: 1.5;
+      font-size: 14px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-row.guest .bubble {
+      background: var(--guest-bg);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .msg-row.ai .bubble {
+      background: var(--ai-bg);
+      color: var(--text);
+      border-bottom-left-radius: 4px;
+    }
+    .msg-row.host .bubble {
+      background: var(--host-bg);
+      color: var(--text);
+      border: 1px solid var(--host-border);
+      border-bottom-left-radius: 4px;
+    }
+    .msg-row.system .bubble {
+      background: #f9fafb;
+      border: 1px dashed #d1d5db;
+      color: #4b5563;
+      font-size: 12.5px;
+      text-align: center;
+      border-radius: 12px;
+    }
+    .input-bar {
+      padding: 12px 14px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      background: #fff;
+    }
+    select {
+      border: 1px solid #d4d4d8;
+      border-radius: 10px;
+      padding: 9px 10px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--text);
+    }
+    input[type="text"] {
+      flex: 1;
+      border: 1px solid #d4d4d8;
+      border-radius: 10px;
+      padding: 10px 13px;
+      font-size: 14px;
+      outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--brand); }
+    .btn-send {
+      background: var(--brand);
+      color: #fff;
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-send:hover { background: var(--brand-dark); }
+    .btn-send:disabled { opacity: 0.5; cursor: not-allowed; }
+    .log-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.65;
+      color: #374151;
+      background: #fcfcfd;
+    }
+    .log-item {
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: #fff;
+      border: 1px solid #f0f0f0;
+      margin-bottom: 8px;
+      word-break: break-word;
+    }
+    .guide-box {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      background: #fff8f8;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: #444;
+    }
+    .guide-box strong { color: var(--brand-dark); }
+    .typing {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 0 18px 8px;
+      min-height: 20px;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>에어비앤비 AI 챗봇 · 인박스 시뮬레이터</span>
+    </div>
+    <div class="badges">
+      <span class="badge" id="statusBadge">AI 자동 응대 연결됨</span>
+      <span class="badge secondary">Hospitable API v2 웹훅 호환</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">스테이 OO · 게스트 메시지창</div>
+          <div class="panel-sub">예약 #DEMO-101 · 여기서 보내면 실제 Hospitable 웹훅 경로로 전달됩니다</div>
+        </div>
+        <button class="btn-ghost" onclick="resetDemo()">대화 초기화</button>
+      </div>
+
+      <div class="quick-bar">
+        <span class="quick-label">빠른 테스트:</span>
+        <button class="chip" onclick="sendQuick('와이파이 비번 뭐예요?', '김민수')">와이파이 비번 (AI 즉답)</button>
+        <button class="chip" onclick="sendQuick('오전 11시 얼리 체크인 가능한가요?', '김민수')">얼리 체크인 (호스트 알림)</button>
+        <button class="chip" onclick="sendQuick('Is parking free for an SUV?', 'Alex')">영어 주차 질문 (AI 즉답)</button>
+        <button class="chip" onclick="sendQuick('Can I check out late at 2 PM?', 'Alex')">영어 레이트체크아웃 (자동번역 테스트)</button>
+      </div>
+
+      <div class="chat-list" id="chatList"></div>
+      <div class="typing" id="typingHint"></div>
+
+      <form class="input-bar" onsubmit="handleSubmit(event)">
+        <select id="guestSelect" title="게스트 선택">
+          <option value="김민수">게스트: 김민수</option>
+          <option value="Alex">게스트: Alex</option>
+          <option value="田中">게스트: 田中</option>
+        </select>
+        <input id="msgInput" type="text" placeholder="에어비앤비 게스트처럼 질문을 입력해 보세요..." autocomplete="off" />
+        <button class="btn-send" id="sendBtn" type="submit">전송</button>
+      </form>
+    </section>
+
+    <aside class="panel">
+      <div class="panel-head">
+        <div>
+          <div class="panel-title">실시간 연동 로그</div>
+          <div class="panel-sub">웹훅 수신 → AI 판단 → 텔레그램 알림/답장</div>
+        </div>
+      </div>
+      <div class="log-body" id="logBody"></div>
+      <div class="guide-box">
+        <strong>테스트 방법</strong><br />
+        1. 숙소 정보에 없는 질문을 보내면 <strong>텔레그램(@donghahabot)</strong>으로 호스트 알림이 옵니다.<br />
+        2. 텔레그램 알림의 <strong>[✏️ 답장하기]</strong> 버튼을 누르거나 그 메시지에 바로 <strong>답장(Reply)</strong>으로 한국어 답변을 보내 보세요.<br />
+        3. 외국어 게스트 질문이라면 <strong>자동 번역</strong>되어 이 에어비앤비 채팅창에 바로 올라옵니다!
+      </div>
+    </aside>
+  </main>
+
+  <script>
+    let lastCount = -1;
+    let lastEventCount = -1;
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function roleLabel(role, meta) {
+      if (role === "guest") return meta || "게스트";
+      if (role === "ai") return "🤖 AI 자동 응답" + (meta ? " · " + meta : "");
+      if (role === "host") return "🏠 호스트 직접 답장" + (meta ? " · " + meta : "");
+      return meta || "시스템";
+    }
+
+    function render(data) {
+      const msgs = data.messages || [];
+      if (msgs.length !== lastCount) {
+        const list = document.getElementById("chatList");
+        list.innerHTML = msgs.map(m => `
+          <div class="msg-row ${m.role}">
+            <div class="msg-meta">
+              <span>${escapeHtml(roleLabel(m.role, m.meta))}</span>
+              <span>${escapeHtml(m.timestamp)}</span>
+            </div>
+            <div class="bubble">${escapeHtml(m.text)}</div>
+          </div>
+        `).join("");
+        list.scrollTop = list.scrollHeight;
+        lastCount = msgs.length;
+      }
+
+      const events = data.events || [];
+      if (events.length !== lastEventCount) {
+        const logBody = document.getElementById("logBody");
+        logBody.innerHTML = events.map(e => `<div class="log-item">${escapeHtml(e)}</div>`).join("");
+        logBody.scrollTop = logBody.scrollHeight;
+        lastEventCount = events.length;
+      }
+    }
+
+    async function fetchMessages() {
+      try {
+        const res = await fetch("/api/demo/messages");
+        if (res.ok) render(await res.json());
+      } catch (_) {}
+    }
+
+    async function sendWebhookMessage(text, guestName) {
+      const btn = document.getElementById("sendBtn");
+      const hint = document.getElementById("typingHint");
+      btn.disabled = true;
+      hint.textContent = "에어비앤비 웹훅 전송 중 · AI가 답변을 준비하고 있습니다...";
+      try {
+        await fetch("/webhook/hospitable", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            demo: true,
+            action: "message.created",
+            data: {
+              uuid: "demo-" + Date.now(),
+              reservation_id: "DEMO-101",
+              conversation_uuid: "DEMO-CONV-101",
+              sender_type: "guest",
+              sender_name: guestName,
+              body: text
+            }
+          })
+        });
+        await fetchMessages();
+      } finally {
+        btn.disabled = false;
+        hint.textContent = "";
+      }
+    }
+
+    async function handleSubmit(e) {
+      e.preventDefault();
+      const input = document.getElementById("msgInput");
+      const guest = document.getElementById("guestSelect").value;
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      await sendWebhookMessage(text, guest);
+    }
+
+    async function sendQuick(text, guest) {
+      document.getElementById("guestSelect").value = guest;
+      await sendWebhookMessage(text, guest);
+    }
+
+    async function resetDemo() {
+      await fetch("/api/demo/reset", { method: "POST" });
+      lastCount = -1;
+      lastEventCount = -1;
+      await fetchMessages();
+    }
+
+    fetchMessages();
+    setInterval(fetchMessages, 1200);
+  </script>
+</body>
+</html>
